@@ -1,0 +1,6 @@
+{
+  "identifier": "main-capability",
+  "description": "Local desktop window, native folder picker and application events.",
+  "windows": ["main"],
+  "permissions": ["core:default", "core:window:allow-destroy", "dialog:allow-open"]
+}

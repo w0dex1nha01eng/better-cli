@@ -1,0 +1,14 @@
+/.local/
+/node_modules/
+/dist/
+/src-tauri/target/
+/src-tauri/gen/
+/artifacts/
+/src-tauri/icons/android/
+/src-tauri/icons/ios/
+/src-tauri/icons/icon.icns
+/src-tauri/icons/Square*.png
+/src-tauri/icons/StoreLogo.png
+*.log
+*.local
+.DS_Store
