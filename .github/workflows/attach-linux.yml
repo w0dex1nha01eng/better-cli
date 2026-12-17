@@ -1,0 +1,69 @@
+name: Attach Linux packages to a draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful Linux desktop run on main
+        required: true
+        type: string
+      release_id:
+        description: Draft release ID for the same commit
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  attach:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN: ${{ inputs.run_id }}
+      RELEASE: ${{ inputs.release_id }}
+    steps:
+      - name: Match the workflow, revision and draft
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUN" =~ ^[0-9]+$ && "$RELEASE" =~ ^[0-9]+$ ]]
+          gh api "repos/$REPO/actions/runs/$RUN" > run.json
+          gh api "repos/$REPO/releases/$RELEASE" > draft.json
+          jq -e '.path == ".github/workflows/linux.yml" and .event == "push" and .head_branch == "main" and .conclusion == "success"' run.json
+          jq -e --arg sha "$(jq -r .head_sha run.json)" '.draft and .target_commitish == $sha' draft.json
+          version=$(jq -r .tag_name draft.json)
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "VERSION=${version#v}" >> "$GITHUB_ENV"
+          gh api "repos/$REPO/actions/runs/$RUN/artifacts" > artifacts.json
+          jq -e '[.artifacts[] | select(.name == "better-cli-linux-x64" and .expired == false)] | length == 1' artifacts.json
+          jq '.artifacts[] | select(.name == "better-cli-linux-x64" and .expired == false)' artifacts.json > artifact.json
+          gh api "repos/$REPO/actions/artifacts/$(jq -r .id artifact.json)/zip" > bundle.zip
+          echo "$(jq -r '.digest | sub("^sha256:"; "")' artifact.json)  bundle.zip" | sha256sum -c -
+      - name: Verify and attach the two files without publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          for ext in deb AppImage; do
+            if [ "$ext" = deb ]; then arch=amd64; else arch=x86_64; fi
+            name="better-cli-$VERSION-linux-$arch.$ext"
+            unzip -p bundle.zip "*_${VERSION}_*.$ext" > "$name"
+            if [ "$ext" = deb ]; then
+              test "$(dpkg-deb -f "$name" Architecture)" = amd64
+              test "$(dpkg-deb -f "$name" Version)" = "$VERSION"
+            else
+              file "$name" | grep 'ELF 64-bit.*x86-64'
+            fi
+            digest="sha256:$(sha256sum "$name" | cut -d' ' -f1)"
+            if jq -e --arg n "$name" --arg d "$digest" '.assets[] | select(.name==$n and .digest==$d)' draft.json >/dev/null; then
+              echo "Already verified $name"
+              continue
+            fi
+            gh api -X POST "https://uploads.github.com/repos/$REPO/releases/$RELEASE/assets?name=$name" \
+              -H "Content-Type: application/octet-stream" --input "$name" > result.json
+            jq -e --arg d "$digest" '.state=="uploaded" and .digest==$d' result.json
+            echo "Verified $name"
+          done
