@@ -11,7 +11,6 @@ use std::{collections::HashMap, path::Path, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
-    sync::{mpsc, oneshot},
     time::timeout,
 };
 use tokio_tungstenite::{
@@ -26,13 +25,8 @@ use uuid::Uuid;
 pub struct Link {
     pub url: String,
     pub secret: String,
-    pub tx: mpsc::Sender<Action>,
 }
-pub struct Action {
-    pub thread: String,
-    pub settings: Value,
-    pub result: oneshot::Sender<Result<(), String>>,
-}
+
 pub async fn open(
     root: &Path,
     account: i64,
@@ -43,7 +37,6 @@ pub async fn open(
     let url = format!("ws://{}", listener.local_addr().map_err(err)?);
     let secret = Uuid::new_v4().simple().to_string();
     let expected = format!("Bearer {secret}");
-    let (tx, mut controls) = mpsc::channel::<Action>(12);
     let mut command = server_command(&cli_path()?, root, account)?;
     command.current_dir(project);
     let mut process = command.spawn().map_err(err)?;
@@ -79,24 +72,11 @@ pub async fn open(
         };
         drop(listener);
         let (mut sink, mut socket) = ws.split();
-        let mut pending = HashMap::<String, Action>::new();
         let mut starts = HashMap::<String, String>::new();
         let mut current = String::new();
         let mut busy = false;
         loop {
             tokio::select! {
-                action=controls.recv()=>{
-                    let Some(action)=action else{break};
-                    if current.is_empty()||action.thread!=current{
-                        let _=action.result.send(Err("会话已变化，请重试。".into()));continue
-                    }
-                    let id=format!("better-{}",Uuid::new_v4());
-                    let mut params=action.settings.clone();
-                    params["threadId"]=json!(current);
-                    let request=json!({"method":"thread/settings/update","id":id,"params":params});
-                    pending.insert(id,action);
-                    if stdin.write_all(format!("{request}\n").as_bytes()).await.is_err(){break}
-                }
                 incoming=socket.next()=>{
                     let line=match incoming{
                         Some(Ok(Message::Text(s)))=>s,
@@ -114,20 +94,11 @@ pub async fn open(
                         busy=true;
                         notify(json!({"thread":current,"busy":true}));
                     }
-                    if stdin.write_all(format!("{v}\n").as_bytes()).await.is_err(){break}
+                    if stdin.write_all(format!("{line}\n").as_bytes()).await.is_err(){break}
                 }
                 data=stdout.next_line()=>{
                     let Ok(Some(line))=data else{break};
                     if let Ok(v)=serde_json::from_str::<Value>(&line){
-                        if let Some(action)=v["id"].as_str().and_then(|id|pending.remove(id)){
-                            if let Some(e)=v.get("error"){
-                                let _=action.result.send(Err(e["message"].as_str().unwrap_or("切换失败").into()));
-                            }else{
-                                notify(json!({"thread":current,"busy":busy,"settings":action.settings}));
-                                let _=action.result.send(Ok(()));
-                            }
-                            continue
-                        }
                         let p=&v["params"];
                         if let Some(kind)=v.get("method").is_none().then(||starts.remove(&v["id"].to_string())).flatten(){
                             if kind=="turn/start" && v.get("error").is_some(){
@@ -147,6 +118,7 @@ pub async fn open(
                                     busy=v["method"]=="turn/started"||p["status"]["type"]=="active";
                                     notify(json!({"thread":current,"busy":busy}));
                                 }
+                                "model/rerouted"=>notify(json!({"thread":current,"busy":busy,"routed":p["toModel"]})),
                                 "thread/settings/updated"=>notify(json!({"thread":current,"busy":busy,"settings":{"model":p["threadSettings"]["model"],"effort":p["threadSettings"]["effort"]}})),
                                 _=>()
                             }
@@ -159,5 +131,5 @@ pub async fn open(
         drop(stdin);
         let _ = timeout(Duration::from_secs(4), process.wait()).await;
     });
-    Ok(Link { url, secret, tx })
+    Ok(Link { url, secret })
 }

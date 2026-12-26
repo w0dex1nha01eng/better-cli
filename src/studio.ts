@@ -1,3 +1,4 @@
+import type { Choice } from './modelMacro'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import {
@@ -57,6 +58,13 @@ export class Studio {
     error: '',
     prefs: defaults,
     tabs: [],
+  }
+  private pickers = new Map<string, (choice: Choice, thread: string) => Promise<void>>()
+  registerPicker(id: string, pick: (choice: Choice, thread: string) => Promise<void>) {
+    this.pickers.set(id, pick)
+    return () => {
+      if (this.pickers.get(id) === pick) this.pickers.delete(id)
+    }
   }
   private subscribers = new Set<() => void>()
   private epoch = 0
@@ -182,7 +190,12 @@ export class Studio {
     try {
       await listen<{
         id: string
-        state: { thread: string; busy: boolean; settings?: { model: string; effort?: string } }
+        state: {
+          thread: string
+          busy: boolean
+          routed?: string
+          settings?: { model: string; effort?: string }
+        }
       }>('terminal-state', (e) => {
         const { id, state: v } = e.payload
         if (!v.busy && this.state.tabs.some((t) => t.id === id && t.busy && here(t, this.state.library)))
@@ -194,8 +207,11 @@ export class Studio {
                   ...t,
                   thread: v.thread,
                   busy: v.busy,
+                  routed:
+                    v.routed ??
+                    ((v.busy && !t.busy) || v.thread !== t.thread || v.settings ? undefined : t.routed),
                   model: v.settings?.model ?? t.model,
-                  effort: v.settings?.effort ?? t.effort,
+                  effort: v.settings ? (v.settings.effort ?? undefined) : t.effort,
                 }
               : t,
           ),
@@ -387,11 +403,25 @@ export class Studio {
       this.set({ loading: false })
     }
   }
+  quickApprove = async () => {
+    if (this.state.changing) return
+    const t = this.state.tabs.find((t) => t.id === this.state.activeId)
+    if (!t || t.ended != null || t.launch.update) return
+    try {
+      await invoke('terminal_input', { id: t.id, data: 'y' })
+    } catch (e) {
+      this.fail(e)
+    }
+  }
   switchModel = async (model: string, effort?: string) => {
     const tab = this.state.tabs.find((t) => t.id === this.state.activeId)
     const info =
       this.state.models.find((m) => m.model === model) ?? this.state.models.find((m) => m.isDefault)
-    if (!info || this.state.changing) return
+    if (this.state.changing) return
+    if (!info || (model && model !== info.model)) {
+      this.fail('未找到该模型，请刷新模型列表。')
+      return
+    }
     const values = { model: info.model, effort: effort || info.defaultReasoningEffort }
     if (!tab || tab.ended != null) {
       this.prefs(values)
@@ -401,9 +431,23 @@ export class Studio {
       this.fail('当前终端尚未进入会话。')
       return
     }
+    if (tab.busy) {
+      this.fail('请等当前任务结束，再切换模型。')
+      return
+    }
+    const picker = this.pickers.get(tab.id)
+    if (!picker) {
+      this.fail('终端还未就绪。')
+      return
+    }
     this.set({ changing: true, error: '' })
     try {
-      await invoke('change_model', { id: tab.id, thread: tab.thread, ...values })
+      await picker(values, tab.thread)
+      const current = this.state.tabs.find(
+        (t) => t.id === tab.id && t.thread === tab.thread && t.ended == null,
+      )
+      if (!current || current.model !== values.model || current.effort !== values.effort)
+        throw Error('终端没有确认模型切换，请检查右侧提示。')
       if (this.state.activeId === tab.id) this.prefs(values)
     } catch (e) {
       this.fail(e)

@@ -190,7 +190,6 @@ fn main() {
             connect,
             rpc,
             reply,
-            terminal::change_model,
             terminal_start,
             terminal_input,
             terminal_resize,

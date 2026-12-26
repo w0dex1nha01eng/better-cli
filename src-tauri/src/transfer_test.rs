@@ -47,7 +47,7 @@ fn mock_provider(listener: TcpListener, done: Arc<AtomicBool>, received: Arc<Ato
             "received model={} effort={}",
             req["model"], req["reasoning"]["effort"]
         );
-        if req["model"] == "gpt-5.4"
+        if req["model"] == "gpt-6-sol"
             && req["reasoning"]["effort"] == "medium"
             && body.contains("after-switch")
             && body.contains("first-mark")
@@ -103,6 +103,8 @@ base_url = "http://127.0.0.1:{port}/v1"
 wire_api = "responses"
 requires_openai_auth = false
 supports_websockets = false
+[notice.model_migrations]
+"gpt-5.5"="gpt-6-sol"
 [projects.'{cwd}']
 trust_level = "trusted"
 "#

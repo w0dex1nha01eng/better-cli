@@ -142,7 +142,6 @@ pub(crate) async fn resume_and_change(
     })
     .await
     .unwrap();
-    let tx = connection.tx.clone();
     let (send, mut out) = tokio::sync::mpsc::unbounded_channel();
     sessions
         .start(
@@ -155,6 +154,7 @@ pub(crate) async fn resume_and_change(
         )
         .unwrap();
     let mut log = Vec::new();
+    let mut requested = false;
     let mut submitted = false;
     let mut dismissed = false;
     let timeout = tokio::time::sleep(Duration::from_secs(12));
@@ -171,12 +171,13 @@ pub(crate) async fn resume_and_change(
               }
            },
            Some(v)=events.recv()=>{
-             if !submitted && v["thread"]==id{
+             if !requested && v["thread"]==id{
+                requested=true;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                sessions.send("b",b"\x1b[200~/model gpt-6-sol --reasoning=medium\x1b[201~\r".to_vec()).unwrap();
+             }else if !submitted && v["thread"]==id && v["settings"]["model"]=="gpt-6-sol" && v["settings"]["effort"]=="medium"{
                 submitted=true;
-                let (result,rx)=tokio::sync::oneshot::channel();
-                tx.send(Action{thread:id.into(),settings:serde_json::json!({"model":"gpt-5.4","effort":"medium"}),result}).await.unwrap();
-                tokio::time::timeout(Duration::from_secs(4),rx).await.unwrap().unwrap().unwrap();
-                tokio::time::sleep(Duration::from_millis(700)).await;
+                tokio::time::sleep(Duration::from_millis(300)).await;
                 sessions.send("b",b"after-switch".to_vec()).unwrap();
                 tokio::time::sleep(Duration::from_millis(400)).await;
                 sessions.send("b",b"\r".to_vec()).unwrap();
@@ -188,7 +189,6 @@ pub(crate) async fn resume_and_change(
            _=&mut timeout=>break
         }
     }
-    drop(tx);
     let _ = sessions.kill("b");
     assert!(
         received.load(std::sync::atomic::Ordering::Relaxed),

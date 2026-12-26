@@ -1002,3 +1002,38 @@ input {
 .account-entry {
   gap: 4px;
 }
+.quick-approve {
+  height: 29px;
+  gap: 5px;
+  padding: 0 8px;
+  font-size: 12px;
+  border: 1px solid #404040;
+  color: #e2e2e2;
+  background: #242424;
+}
+.quick-approve kbd {
+  font-size: 11px;
+  line-height: 16px;
+  padding: 0 4px;
+  background: #383838;
+  color: #ddd;
+  border-radius: 3px;
+}
+.model-status {
+  max-width: 42%;
+  flex-shrink: 0;
+  color: #ddd;
+  font-size: 12px;
+  padding: 0 6px;
+}
+@media (max-width: 980px) {
+  .model-status {
+    max-width: 30%;
+  }
+  .quick-approve {
+    padding: 0 5px;
+  }
+  .quick-approve svg {
+    display: none;
+  }
+}

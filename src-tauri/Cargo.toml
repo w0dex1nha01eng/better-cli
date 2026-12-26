@@ -1,6 +1,6 @@
 [package]
 name = "better-cli"
-version = "0.3.1"
+version = "0.3.6"
 authors = ["w0dex1nha01eng <238173397+w0dex1nha01eng@users.noreply.github.com>"]
 description = "Terminal-first desktop companion for the official Codex CLI"
 repository = "https://github.com/w0dex1nha01eng/better-cli"

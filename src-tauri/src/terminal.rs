@@ -1,4 +1,4 @@
-use crate::link::{self, Action, Link};
+use crate::link::{self, Link};
 use crate::{
     bridge::{cli_path, profile_environment},
     store::{err, Store},
@@ -118,7 +118,6 @@ struct Live {
     account: i64,
     master: Box<dyn MasterPty + Send>,
     input: SyncSender<Vec<u8>>,
-    link: Option<Link>,
     killer: Box<dyn ChildKiller + Send + Sync>,
 }
 
@@ -186,7 +185,6 @@ impl Terminals {
             Live {
                 master: pair.master,
                 input,
-                link,
                 killer: child.clone_killer(),
                 account: launch.account,
             },
@@ -345,32 +343,3 @@ pub async fn terminal_close(terminals: State<'_, Terminals>, id: String) -> Resu
 #[cfg(test)]
 #[path = "roundtrip.rs"]
 pub(crate) mod tests;
-#[tauri::command]
-pub async fn change_model(
-    terminals: State<'_, Terminals>,
-    id: String,
-    thread: String,
-    model: String,
-    effort: Option<String>,
-) -> Result<(), String> {
-    let tx = terminals
-        .0
-        .lock()
-        .map_err(err)?
-        .get(&id)
-        .and_then(|t| t.link.as_ref())
-        .map(|l| l.tx.clone())
-        .ok_or("终端未连接")?;
-    let (result, rx) = tokio::sync::oneshot::channel();
-    tx.send(Action {
-        thread,
-        settings: serde_json::json!({"model":model,"effort":effort}),
-        result,
-    })
-    .await
-    .map_err(err)?;
-    tokio::time::timeout(std::time::Duration::from_secs(12), rx)
-        .await
-        .map_err(|_| "切换模型超时")?
-        .map_err(err)?
-}

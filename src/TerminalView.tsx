@@ -1,3 +1,4 @@
+import { runModelMacro, hasIdlePrompt } from './modelMacro'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Channel, invoke } from '@tauri-apps/api/core'
 import { emit } from '@tauri-apps/api/event'
@@ -27,7 +28,7 @@ export async function clipboard(action: 'copy' | 'paste') {
       await navigator.clipboard.writeText(term.getSelection())
     } else {
       const text = await navigator.clipboard.readText()
-      if (studio.snapshot().activeId === id && text) term.paste(text)
+      if (studio.snapshot().activeId === id && !studio.snapshot().changing && text) term.paste(text)
     }
     term.focus()
   } catch {
@@ -106,6 +107,46 @@ export function TerminalView({ tab, visible, fontSize }: { tab: Tab; visible: bo
           if (!disposed && !ended) studio.fail(e)
         })
     }
+    // onData also carries xterm's cursor, focus and mouse reports. Only
+    // human edits should interrupt the wait for pending input to drain.
+    let revision = 0
+    const interrupt = () => {
+      revision++
+    }
+    term.onKey(interrupt)
+    // Empty input events from the hidden IME textarea can occur on blur.
+    // Count text actually entered or pasted, including composition updates.
+    const edited = (e: Event) => {
+      if (e.type === 'paste' || (e as InputEvent).data || (e as InputEvent).inputType?.startsWith('delete'))
+        interrupt()
+    }
+    const editEvents = ['beforeinput', 'input', 'compositionupdate', 'paste']
+    for (const name of editEvents) element.addEventListener(name, edited, true)
+    const unregister = studio.registerPicker(id, async (choice, thread) => {
+      const initial = revision
+      const tab = () => studio.snapshot().tabs.find((t) => t.id === id && t.thread === thread)
+      const current = () => !disposed && !ended && ready && studio.snapshot().activeId === id && !!tab()
+      await chain
+      await new Promise((resolve) => setTimeout(resolve, 70))
+      await runModelMacro(
+        {
+          screen: term,
+          current,
+          busy: () => tab()?.busy !== false,
+          edited: () => initial !== revision,
+          write: async (data) => {
+            await invoke<void>('terminal_input', { id, data })
+            if (import.meta.env.MODE === 'smoke' && data.includes('/model ')) {
+              term.write('\x1b[6n')
+              element.dispatchEvent(new InputEvent('input', { data: null, bubbles: true }))
+            }
+          },
+          confirmed: () => tab()?.model === choice.model && tab()?.effort === choice.effort,
+        },
+        choice,
+      )
+      if (studio.snapshot().activeId === id) focusTerminal()
+    })
     term.onData((data) => {
       if (ended || disposed) return
       pending += data
@@ -176,8 +217,11 @@ export function TerminalView({ tab, visible, fontSize }: { tab: Tab; visible: bo
     })
     observer.observe(element)
     if (import.meta.env.MODE === 'smoke') {
-      let sent = false,
-        verified = false
+      let verified = false
+      let expected = '',
+        originalThread = '',
+        nextEffort = '',
+        phase = 0
       const start = performance.now()
       const timer = setInterval(() => {
         const state = studio.snapshot()
@@ -185,17 +229,81 @@ export function TerminalView({ tab, visible, fontSize }: { tab: Tab; visible: bo
         const painted = !!rows?.textContent?.toLowerCase().includes('codex')
         const sidebar = document.querySelector('aside')
         const models = state.models.length
-        const other = state.models.find((m) => m.model !== state.tabs[0]?.model)
-        if (!sent && other && state.tabs[0]?.thread && painted) {
-          sent = true
-          const original = state.tabs[0]
-          void studio.switchModel(other.model).then(() => {
-            const tab = studio.snapshot().tabs[0]
-            verified = tab.id === original.id && tab.thread === original.thread && tab.model === other.model
-          })
+        const other =
+          state.models.find((m) => m.model === 'gpt-6.3-astra') ??
+          state.models.find((m) => m.model !== state.tabs[0]?.model)
+        const picker = sidebar?.querySelector<HTMLSelectElement>('select[aria-label="模型"]')
+        if (
+          phase === 0 &&
+          other &&
+          state.tabs[0]?.thread &&
+          painted &&
+          picker &&
+          !picker.disabled &&
+          hasIdlePrompt(term)
+        ) {
+          phase = 1
+          expected = other.model
+          originalThread = state.tabs[0].thread
+          picker.value = expected
+          picker.dispatchEvent(new Event('change', { bubbles: true }))
         }
+        const b = term.buffer.active
+        const nativeRows = Array.from(
+          { length: term.rows },
+          (_, i) => b.getLine(b.baseY + i)?.translateToString(true) ?? '',
+        )
+        const changed = nativeRows.some((line) => line.includes('Model changed to ' + expected + ' '))
+        const nativeStatus = nativeRows.slice(b.cursorY + 1).some((line) =>
+          line
+            .toLowerCase()
+            .replace(/[^a-z0-9]/g, '')
+            .includes(expected.replace(/[^a-z0-9]/g, '')),
+        )
+        verified =
+          changed &&
+          nativeStatus &&
+          phase > 0 &&
+          !state.changing &&
+          state.tabs[0]?.id === id &&
+          state.tabs[0].thread === originalThread &&
+          state.tabs[0].model === expected &&
+          picker?.value === expected &&
+          !!document.querySelector('.model-status')?.textContent?.includes(expected) &&
+          !!document.querySelector('button.quick-approve:enabled')
+        const effortPicker = sidebar?.querySelector<HTMLSelectElement>('select[aria-label="推理强度"]')
+        if (verified && phase === 1 && effortPicker && !effortPicker.disabled && hasIdlePrompt(term)) {
+          nextEffort =
+            Array.from(effortPicker.options).find((o) => o.value === 'high' && o.value !== effortPicker.value)
+              ?.value ?? 'medium'
+          phase = 2
+          effortPicker.value = nextEffort
+          effortPicker.dispatchEvent(new Event('change', { bubbles: true }))
+          return
+        }
+        if (
+          phase === 2 &&
+          !state.changing &&
+          !state.error &&
+          state.tabs[0]?.effort === nextEffort &&
+          effortPicker &&
+          !effortPicker.disabled &&
+          hasIdlePrompt(term)
+        ) {
+          nextEffort = 'low'
+          phase = 3
+          effortPicker.value = nextEffort
+          effortPicker.dispatchEvent(new Event('change', { bubbles: true }))
+          return
+        }
+        const effortVerified =
+          phase === 3 &&
+          state.tabs[0]?.effort === nextEffort &&
+          effortPicker?.value === nextEffort &&
+          nativeRows.slice(b.cursorY + 1).some((line) => line.toLowerCase().includes(nextEffort))
         const ok = !!(
           verified &&
+          effortVerified &&
           state.tabs[0]?.thread &&
           painted &&
           received &&
@@ -224,11 +332,16 @@ export function TerminalView({ tab, visible, fontSize }: { tab: Tab; visible: bo
           hasError: !!state.error,
           error: state.error,
           verified,
+          changed,
+          nativeStatus,
+          effortVerified,
           connected: !!state.tabs[0]?.thread,
         })
       }, 250)
     }
     return () => {
+      unregister()
+      for (const name of editEvents) element.removeEventListener(name, edited, true)
       disposed = true
       cancelAnimationFrame(raf)
       observer.disconnect()

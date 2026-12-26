@@ -62,6 +62,7 @@ export type Tab = {
   transcript?: string
   thread?: string
   busy?: boolean
+  routed?: string
   model?: string
   effort?: string
   id: string

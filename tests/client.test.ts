@@ -98,7 +98,8 @@ describe('switching workspaces without killing the TUI', () => {
         }
       }
       if (cmd === 'connect') return { generation: ++generation, account }
-      if (cmd === 'terminal_close' || cmd === 'change_model') return
+      if (cmd === 'terminal_input') return
+      if (cmd === 'terminal_close') return
       if (cmd === 'transfer')
         return { id: 'new-id', transcript: 'prior context', preview: 'imported', updatedAt: 0 }
       switch (args.method) {
@@ -168,18 +169,40 @@ describe('switching workspaces without killing the TUI', () => {
     expect(client.snapshot().tabs).toEqual([one, other, two, three])
     expect(mock.invoke).not.toHaveBeenCalledWith('terminal_close', expect.anything())
   })
+  it('sends one lowercase y without a newline only to the selected terminal', async () => {
+    client.create()
+    const id = client.snapshot().activeId
+    await client.quickApprove()
+    client.create(undefined, true)
+    await client.quickApprove()
+    expect(mock.invoke.mock.calls.filter(([cmd]) => cmd === 'terminal_input')).toEqual([
+      ['terminal_input', { id, data: 'y' }],
+    ])
+  })
   it('changes the active thread without remounting its PTY', async () => {
     const { id, launch } = client.snapshot().tabs[0]
     mock.terminal!({ payload: { id, state: { thread: 'open', busy: false } } })
-    await client.switchModel('model-a', 'high')
-    expect(mock.invoke).toHaveBeenCalledWith('change_model', {
-      id,
-      thread: 'open',
-      model: 'model-a',
-      effort: 'high',
+    const picker = vi.fn(async (settings: object, thread: string) => {
+      mock.terminal!({ payload: { id, state: { thread, busy: false, settings } } })
     })
+    client.registerPicker(id, picker)
+    await client.switchModel('model-a', 'high')
+    expect(picker).toHaveBeenCalledWith({ model: 'model-a', effort: 'high' }, 'open')
     expect(client.snapshot().tabs[0].launch).toBe(launch)
+    expect(client.snapshot().tabs[0]).toMatchObject({ model: 'model-a', effort: 'high' })
     expect(client.snapshot().error).toBe('')
+  })
+  it('does not overwrite preferences when the TUI never confirms a selection', async () => {
+    const { id } = client.snapshot().tabs[0]
+    const picker = vi.fn(async () => {})
+    client.registerPicker(id, picker)
+    mock.terminal!({ payload: { id, state: { thread: 'open', busy: true } } })
+    await client.switchModel('model-a', 'high')
+    expect(picker).not.toHaveBeenCalled()
+    mock.terminal!({ payload: { id, state: { thread: 'open', busy: false } } })
+    await client.switchModel('model-a', 'high')
+    expect(client.snapshot().error).toContain('没有确认')
+    expect(client.snapshot().prefs.model).toBeUndefined()
   })
   it('keeps the source tab and resumes the imported conversation in the target profile', async () => {
     const { id } = client.snapshot().tabs[0]

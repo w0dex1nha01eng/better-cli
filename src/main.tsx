@@ -101,7 +101,11 @@ function App() {
   const visibleTabs = s.tabs.filter((t) => here(t, lib))
   const active = visibleTabs.find((t) => t.id === s.activeId)
   const live = s.tabs.filter((t) => t.ended == null)
-  const selection = { ...s.prefs, ...(active?.model ? { model: active.model, effort: active.effort } : {}) }
+  const liveModel = active?.ended == null ? active?.model : undefined
+  const selection = {
+    ...s.prefs,
+    ...(liveModel && active ? { model: active.model, effort: active.effort } : {}),
+  }
   const { current, efforts } = choose(s.models, selection)
   const prefs = resolved(s.models, selection)
   const [dialog, setDialog] = useState<Dialog>()
@@ -378,12 +382,16 @@ function App() {
                 <select
                   aria-label="模型"
                   disabled={locked || !!active?.launch.update}
-                  value={prefs.model ?? ''}
+                  value={liveModel ?? prefs.model ?? ''}
+                  title={liveModel ?? prefs.model ?? 'CLI 默认'}
                   onChange={(e) => void studio.switchModel(e.target.value)}
                 >
                   <option value="">CLI 默认</option>
+                  {liveModel && !s.models.some((m) => m.model === liveModel) && (
+                    <option value={liveModel}>{liveModel}</option>
+                  )}
                   {s.models.map((m) => (
-                    <option key={m.id} value={m.model}>
+                    <option key={m.id} value={m.model} title={m.model}>
                       {m.displayName || m.model}
                     </option>
                   ))}
@@ -513,6 +521,19 @@ function App() {
             <Plus />
           </button>
           <div className="tools">
+            <button
+              className="quick-approve"
+              title="快速审批，仅发送小写 y，不按回车"
+              disabled={s.changing || !active || active.ended != null || active.launch.update}
+              onClick={async () => {
+                await studio.quickApprove()
+                focusTerminal()
+              }}
+            >
+              <Check />
+              审批 <kbd>Y</kbd>
+            </button>
+            <span className="divider" />
             <button className="icon" title="复制选区" disabled={!active} onClick={() => clipboard('copy')}>
               <Copy />
             </button>
@@ -603,6 +624,15 @@ function App() {
           <span className="path truncate" title={project?.path}>
             {project?.path || '未选择项目'}
           </span>
+          {liveModel && (
+            <span className="model-status truncate" role="status" title={active?.routed || liveModel}>
+              {s.changing
+                ? '切换中…'
+                : active?.routed
+                  ? '本轮改用 ' + active.routed
+                  : liveModel + (active?.effort ? ' · ' + (effortNames[active.effort] ?? active.effort) : '')}
+            </span>
+          )}
           <button className="foot-account" onClick={() => setDialog({ kind: 'accounts' })}>
             {profile?.label}
             <ChevronsUpDown />
@@ -628,9 +658,15 @@ function App() {
               CLI。拖动侧栏右边缘可调整宽度，双击恢复默认。拖动顶部标签可调整顺序，标签获得焦点时也可按 Alt +
               左右方向键移动。点击底部状态可查看所有后台终端。
             </p>
+            <h3>快速审批</h3>
+            <p>
+              看到 CLI 的审批提示后，点击顶部「审批 Y」向当前终端发送一次小写
+              y。不会发送回车。在普通输入框中使用时会输入字母 y。
+            </p>
             <h3>模型与推理</h3>
             <p>
-              选择模型或推理强度会更新当前会话，从下一轮请求生效。新终端沿用项目偏好。权限选项只用于新终端。
+              在空白输入框中，侧栏会通过原生 /model
+              命令切换模型和推理强度。右侧确认后，新终端也会沿用所选偏好。任务执行中、有草稿或菜单打开时请先处理，再切换。权限选项只用于新终端。
             </p>
             <h3>换账号继续</h3>
             <p>
